@@ -171,6 +171,9 @@ INT process_ecdh_element(
 	if ((ext_ie_ptr->ext_ie_id == 0) && (ext_ie_ptr->length == 0))
 		return MLME_SUCCESS;
 
+	if (ie_len < 3)
+		return MLME_UNSPECIFY_FAIL;
+
 	remain_len = ie_len - 1;/*the length which starts from group field directly.*/
 	pos = (UCHAR *)&ext_ie_ptr->group;/*start from group field directly.*/
 
@@ -363,6 +366,12 @@ INT build_owe_dh_ie(struct _RTMP_ADAPTER *ad,
 	UCHAR ext_ie = IE_EXTENSION_ID_ECDH;
 	UINT16 g = group;
 	UINT pub_buf_length = 0;
+
+	if (!owe->inited || !owe->group_info || !owe->group_info_bi || !owe->pub_key) {
+		MTWF_LOG(DBG_CAT_SEC, CATSEC_OWE, DBG_LVL_ERROR,
+			 ("==> %s(), OWE state is not initialized\n", __func__));
+		return 0;
+	}
 
 	ec_group = (EC_GROUP_INFO *)owe->group_info;
 	ec_group_bi = (EC_GROUP_INFO_BI *)owe->group_info_bi;

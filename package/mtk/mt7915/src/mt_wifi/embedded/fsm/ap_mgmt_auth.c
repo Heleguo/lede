@@ -611,12 +611,9 @@ VOID ap_peer_auth_req_at_idle_action(RTMP_ADAPTER *pAd, MLME_QUEUE_ELEM *Elem)
 			MTWF_LOG(DBG_CAT_AP, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
 				("wcid%d exist in Band%d but Recv Band%d, CH%d => SKIP\n",
 				pEntry->wcid, WdevBandIdx, ChBandIdx, Elem->Channel));
-			MacTableDeleteEntry(pAd, pEntry->wcid, pEntry->Addr);
-			pEntry = NULL;
+			goto auth_failure;
 		} else if (!RTMPEqualMemory(pAuth_info->addr1,
 			pAd->ApCfg.MBSSID[pEntry->func_tb_idx].wdev.bssid, MAC_ADDR_LEN)) {
-			MacTableDeleteEntry(pAd, pEntry->wcid, pEntry->Addr);
-			pEntry = NULL;
 			MTWF_LOG(DBG_CAT_AP, DBG_SUBCAT_ALL, DBG_LVL_WARN, ("AUTH - Bssid does not match\n"));
 #ifdef WAPP_SUPPORT
 			wapp_auth_fail = BSSID_MISMATCH;
@@ -1255,8 +1252,13 @@ VOID ap_peer_auth_req_at_idle_action(RTMP_ADAPTER *pAd, MLME_QUEUE_ELEM *Elem)
 				pAuth_info->addr2,
 				REASON_AKMP_NOT_VALID);
 #endif
-			/* If this STA exists, delete it. */
-			if (pEntry)
+			/*
+			 * Do not tear down an established client because an
+			 * unsupported authentication algorithm was received.
+			 */
+			if (pEntry &&
+			    !((pEntry->Sst == SST_ASSOC) && tr_entry &&
+			      (tr_entry->PortSecured == WPA_802_1X_PORT_SECURED)))
 				MacTableDeleteEntry(pAd, pEntry->wcid, pEntry->Addr);
 
 			MTWF_LOG(DBG_CAT_AP, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("AUTH - Alg=%d, Seq=%d\n",
@@ -1326,9 +1328,8 @@ VOID ap_peer_auth_confirm_action(RTMP_ADAPTER *pAd, MLME_QUEUE_ELEM *Elem)
 
 	if (pEntry && IS_ENTRY_CLIENT(pEntry)) {
 		if (!RTMPEqualMemory(auth_info->addr1, pAd->ApCfg.MBSSID[pEntry->func_tb_idx].wdev.bssid, MAC_ADDR_LEN)) {
-			MacTableDeleteEntry(pAd, pEntry->wcid, pEntry->Addr);
-			pEntry = NULL;
 			MTWF_LOG(DBG_CAT_AP, DBG_SUBCAT_ALL, DBG_LVL_WARN, ("AUTH - Bssid does not match\n"));
+			goto error;
 		} else
 			ba_session_tear_down_all(pAd, pEntry->wcid, FALSE);
 	}
@@ -1403,6 +1404,13 @@ VOID ap_peer_auth_confirm_action(RTMP_ADAPTER *pAd, MLME_QUEUE_ELEM *Elem)
 						REASON_MIC_FAILURE);
 #endif
 
+				if (pEntry->Sst == SST_ASSOC) {
+					MTWF_LOG(DBG_CAT_AP, DBG_SUBCAT_ALL, DBG_LVL_WARN,
+						("AUTH - ignore challenge failure for associated "MACSTR"\n",
+						MAC2STR(pEntry->Addr)));
+					goto error;
+				}
+
 				MacTableDeleteEntry(pAd, pEntry->wcid, pEntry->Addr);
 				/*Chtxt[127]='\0'; */
 				/*pAd->ApMlmeAux.Challenge[127]='\0'; */
@@ -1429,8 +1437,8 @@ VOID ap_peer_auth_confirm_action(RTMP_ADAPTER *pAd, MLME_QUEUE_ELEM *Elem)
 				REASON_MIC_FAILURE);
 #endif
 
-		/* If this STA exists, delete it. */
-		if (pEntry)
+		/* Do not delete an associated client on a stale auth frame. */
+		if (pEntry && (pEntry->Sst != SST_ASSOC))
 			MacTableDeleteEntry(pAd, pEntry->wcid, pEntry->Addr);
 	}
 

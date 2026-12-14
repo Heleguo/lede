@@ -26,6 +26,26 @@
 	Paul Lin	03-11-28		Modify for supplicant
 */
 #include "rt_config.h"
+#include <linux/random.h>
+
+static BOOLEAN wpa_pmk_is_nonzero(const UCHAR *pmk, UINT len)
+{
+	UINT i;
+	UCHAR acc = 0;
+
+	for (i = 0; i < len; i++)
+		acc |= pmk[i];
+
+	return acc != 0;
+}
+
+static BOOLEAN wpa_pmk_is_ready(struct _SECURITY_CONFIG *pSecConfig)
+{
+	if (is_pmkid_cache_in_sec_config(pSecConfig))
+		return TRUE;
+
+	return wpa_pmk_is_nonzero(pSecConfig->PMK, LEN_PMK);
+}
 
 /* --------------------EddySEC Start---------------- */
 
@@ -1235,35 +1255,11 @@ VOID	GenRandom(
 	IN	UCHAR			*macAddr,
 	OUT	UCHAR			*random)
 {
-	INT		i, curr;
-	UCHAR	local[80], KeyCounter[32];
-	UCHAR	result[80];
-	ULONG	CurrentTime;
-	UCHAR	prefix[] = {'I', 'n', 'i', 't', ' ', 'C', 'o', 'u', 'n', 't', 'e', 'r'};
-	/* Zero the related information*/
-	NdisZeroMemory(result, 80);
-	NdisZeroMemory(local, 80);
-	NdisZeroMemory(KeyCounter, 32);
+	(void)pAd;
+	(void)macAddr;
 
-	for	(i = 0;	i <	32;	i++) {
-		/* copy the local MAC address*/
-		COPY_MAC_ADDR(local, macAddr);
-		curr =	MAC_ADDR_LEN;
-		/* concatenate the current time*/
-		NdisGetSystemUpTime(&CurrentTime);
-		NdisMoveMemory(&local[curr],  &CurrentTime,	sizeof(CurrentTime));
-		curr +=	sizeof(CurrentTime);
-		/* concatenate the last result*/
-		NdisMoveMemory(&local[curr],  result, 32);
-		curr +=	32;
-		/* concatenate a variable */
-		NdisMoveMemory(&local[curr],  &i,  2);
-		curr +=	2;
-		/* calculate the result*/
-		PRF(KeyCounter, 32, prefix, 12, local, curr, result, 32);
-	}
-
-	NdisMoveMemory(random, result,	32);
+	if (random)
+		get_random_bytes(random, 32);
 }
 
 
@@ -4785,6 +4781,8 @@ BOOLEAN WpaMessageSanity(
 			goto LabelErr;
 
 		/* Record the received MIC for check later*/
+		NdisZeroMemory(rcvd_mic, sizeof(rcvd_mic));
+		NdisZeroMemory(mic, sizeof(mic));
 		NdisMoveMemory(rcvd_mic, pMsg->KeyDesc.KeyMicAndData, mic_len);
 		NdisZeroMemory(pMsg->KeyDesc.KeyMicAndData, mic_len);
 
@@ -4817,6 +4815,11 @@ BOOLEAN WpaMessageSanity(
 			UINT mlen = AES_KEY128_LENGTH;
 
 			AES_CMAC((PUCHAR)pMsg, eapol_len, PTK, LEN_PTK_KCK, mic, &mlen);
+		} else {
+			MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+				("%s: unsupported key descriptor version %d\n",
+				__func__, EapolKeyInfo.KeyDescVer));
+			goto LabelErr;
 		}
 
 		if (!NdisEqualMemory(rcvd_mic, mic, LEN_KEY_DESC_MIC)) {
@@ -4985,6 +4988,29 @@ VOID WPABuildPairMsg1(
 		}
 	}
 #endif /* WSC_AP_SUPPORT */
+
+	if (MAC_ADDR_EQUAL(pHandshake4Way->AAddr, ZERO_MAC_ADDR))
+		os_move_mem(&pHandshake4Way->AAddr, pEntry->wdev->bssid, MAC_ADDR_LEN);
+
+	if (MAC_ADDR_EQUAL(pHandshake4Way->SAddr, ZERO_MAC_ADDR))
+		os_move_mem(&pHandshake4Way->SAddr, pEntry->Addr, MAC_ADDR_LEN);
+
+#ifdef CONFIG_AP_SUPPORT
+	if ((pAd->OpMode == OPMODE_AP) && (pEntry->Sst != SST_ASSOC)) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+			("%s: refuse message 1 for "MACSTR" in state %d\n",
+			__func__, MAC2STR(pEntry->Addr), pEntry->Sst));
+		return;
+	}
+#endif /* CONFIG_AP_SUPPORT */
+
+	if (!wpa_pmk_is_ready(pSecConfig)) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+			("%s: refuse message 1 for "MACSTR" without a valid PMK\n",
+			__func__, MAC2STR(pEntry->Addr)));
+		return;
+	}
+
 	/* Increment replay counter by 1*/
 	ADD_ONE_To_64BIT_VAR(pHandshake4Way->ReplayCounter);
 	/* Randomly generate ANonce */
@@ -5391,6 +5417,13 @@ VOID WPABuildPairMsg4(
 #endif
 	if (pEntry == NULL) {/*ALPS05330180*/
 		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("%s:pEntry is NULL!\n", __func__));
+		return;
+	}
+
+	if (!wpa_pmk_is_ready(pSecConfig)) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+			("%s: refuse message 4 for "MACSTR" without a valid PMK\n",
+			__func__, MAC2STR(pEntry->Addr)));
 		return;
 	}
 
@@ -5948,6 +5981,13 @@ VOID PeerPairMsg2Action(
 	if (Elem->MsgLen < (LENGTH_802_11 + LENGTH_802_1_H + LENGTH_EAPOL_H + MIN_LEN_OF_EAPOL_KEY_MSG))
 		return;
 
+	if (!wpa_pmk_is_ready(pSecConfig)) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+			("%s: refuse message 2 from "MACSTR" without a valid PMK\n",
+			__func__, MAC2STR(pEntry->Addr)));
+		return;
+	}
+
 	pHandshake4Way = &pSecConfig->Handshake;
 
 	MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_TRACE,
@@ -6271,6 +6311,13 @@ VOID PeerPairMsg3Action(
 
 	MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("===> %s\n", __func__));
 
+	if (pEntry && IS_ENTRY_CLIENT(pEntry)) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+			("%s: ignore message 3 from client "MACSTR" in AP role\n",
+			__func__, MAC2STR(pEntry->Addr)));
+		return;
+	}
+
 	pHandshake4Way = &pSecConfig->Handshake;
 	/* Record 802.11 header & the received EAPOL packet Msg3*/
 	pHeader = (PHEADER_802_11) Elem->Msg;
@@ -6347,6 +6394,14 @@ VOID PeerPairMsg4Action(
 	MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("===> %s\n", __func__));
 
 	pHandshake4Way = &pSecConfig->Handshake;
+
+	if (!wpa_pmk_is_ready(pSecConfig)) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+			("%s: refuse message 4 from "MACSTR" without a valid PMK\n",
+			__func__, MAC2STR(pEntry->Addr)));
+		return;
+	}
+
 	MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_TRACE,
 			("===> %s, STA(:"MACSTR"), WpaState(%d)\n",
 			__func__, MAC2STR(pEntry->Addr), pHandshake4Way->WpaState));
@@ -6959,6 +7014,22 @@ static VOID WpaEAPOLStartAction(
 		("%s: PortSecured(%d), WpaState(%d),AKM(0x%x),is_cache(%d)\n",
 		__func__, tr_entry->PortSecured, pSecConfig->Handshake.WpaState,
 		pSecConfig->AKMMap, is_pmkid_cache_in_sec_config(pSecConfig)));
+
+	if (!wpa_pmk_is_ready(pSecConfig)) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+			("%s: refuse EAPOL-Start for "MACSTR" without a valid PMK\n",
+			__func__, MAC2STR(pEntry->Addr)));
+		return;
+	}
+
+#ifdef CONFIG_AP_SUPPORT
+	if ((pAd->OpMode == OPMODE_AP) && (pEntry->Sst != SST_ASSOC)) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+			("%s: refuse EAPOL-Start for "MACSTR" in state %d\n",
+			__func__, MAC2STR(pEntry->Addr), pEntry->Sst));
+		return;
+	}
+#endif /* CONFIG_AP_SUPPORT */
 
 	if ((tr_entry->PortSecured == WPA_802_1X_PORT_NOT_SECURED)
 		&& (pSecConfig->Handshake.WpaState < AS_PTKSTART)

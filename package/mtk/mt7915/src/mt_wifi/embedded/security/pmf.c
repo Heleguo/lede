@@ -903,7 +903,15 @@ INT PMF_RobustFrameClassify(
 			 || (IsRx && (pHdr->FC.Wep == 0))) {
 			UCHAR Category = (UCHAR) (pHdr->Octet[(pHdr->FC.Order ? 4 : 0)]);
 
-			switch (Category) {
+			/*
+			 * The high bit marks a frame returned because the receiver did
+			 * not understand its category. Such a frame must never be
+			 * treated as a request frame on receive.
+			 */
+			if ((IsRx == TRUE) && (Category & 0x80))
+				return NOT_ROBUST_UNICAST_FRAME;
+
+			switch (Category & 0x7F) {
 			/* Refer to IEEE 802.11w Table7-24 */
 			case CATEGORY_SPECTRUM:
 			case CATEGORY_QOS:
@@ -924,7 +932,7 @@ INT PMF_RobustFrameClassify(
 				break;
 
 			default:
-				return NORMAL_FRAME;
+				return (IsRx == TRUE) ? NOT_ROBUST_UNICAST_FRAME : NORMAL_FRAME;
 			}
 		}
 

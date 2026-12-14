@@ -664,16 +664,28 @@ BOOLEAN APMsgTypeSubst(
 				return FALSE;
 		} else
 #endif /* P2P_SUPPORT */
-			if ((pFrame->Octet[0]&0x7F) > MAX_PEER_CATE_MSG)
+		{
+			/*
+			 * A category with the top bit set is a returned frame. It must
+			 * not be dispatched to a request handler on receive.
+			 */
+			if (pFrame->Octet[0] & 0x80)
+				return FALSE;
+
+			if (pFrame->Octet[0] > MAX_PEER_CATE_MSG)
 				*MsgType = MT2_ACT_INVALID;
 			else {
 				if (pFrame->Hdr.FC.Order) {
 					/* Bypass HTC 4 bytes to get correct CategoryCode */
-					*MsgType = (pFrame->Octet[4]&0x7F);
+					if (pFrame->Octet[4] & 0x80)
+						return FALSE;
+
+					*MsgType = pFrame->Octet[4];
 				} else {
-					*MsgType = (pFrame->Octet[0]&0x7F);
+					*MsgType = pFrame->Octet[0];
 				}
 			}
+		}
 
 		break;
 

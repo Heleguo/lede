@@ -112,6 +112,7 @@
 #ifdef DOT11_SAE_OPENSSL_BN
 
 #include "security/bn.h"
+#include <linux/random.h>
 
 static BIGNUM *BN_mod_inverse_no_branch(BIGNUM *in,
 						const BIGNUM *a, const BIGNUM *n,
@@ -6372,27 +6373,11 @@ end:
 
 static UCHAR randombyte(void)
 {
-	ULONG i;
-	UCHAR R, Result;
-	static ULONG ShiftReg;
-	R = 0;
+	UCHAR r;
 
-	if (ShiftReg == 0)
-		NdisGetSystemUpTime((ULONG *)&ShiftReg);
+	get_random_bytes(&r, sizeof(r));
 
-	for (i = 0; i < 8; i++) {
-		if (ShiftReg & 0x00000001) {
-			ShiftReg = ((ShiftReg ^ LFSR_MASK) >> 1) | 0x80000000;
-			Result = 1;
-		} else {
-			ShiftReg = ShiftReg >> 1;
-			Result = 0;
-		}
-
-		R = (R << 1) | Result;
-	}
-
-	return R;
+	return r;
 }
 
 static int bnrand(int pseudorand, BIGNUM *rnd, int bits, int top, int bottom)

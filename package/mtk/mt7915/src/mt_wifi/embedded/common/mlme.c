@@ -25,6 +25,7 @@
 */
 
 #include "rt_config.h"
+#include <linux/random.h>
 #include <stdarg.h>
 #ifdef DOT11R_FT_SUPPORT
 #include "ft.h"
@@ -6436,27 +6437,12 @@ VOID Drop(RTMP_ADAPTER *pAd, MLME_QUEUE_ELEM *Elem)
  */
 UCHAR RandomByte(RTMP_ADAPTER *pAd)
 {
-	ULONG i;
-	UCHAR R, Result;
+	UCHAR r;
 
-	R = 0;
+	(void)pAd;
+	get_random_bytes(&r, sizeof(r));
 
-	if (pAd->Mlme.ShiftReg == 0)
-		NdisGetSystemUpTime((ULONG *)&pAd->Mlme.ShiftReg);
-
-	for (i = 0; i < 8; i++) {
-		if (pAd->Mlme.ShiftReg & 0x00000001) {
-			pAd->Mlme.ShiftReg = ((pAd->Mlme.ShiftReg ^ LFSR_MASK) >> 1) | 0x80000000;
-			Result = 1;
-		} else {
-			pAd->Mlme.ShiftReg = pAd->Mlme.ShiftReg >> 1;
-			Result = 0;
-		}
-
-		R = (R << 1) | Result;
-	}
-
-	return R;
+	return r;
 }
 
 
@@ -6469,7 +6455,7 @@ UCHAR RandomByte2(RTMP_ADAPTER *pAd)
 	if (cap->hif_type == HIF_MT) {
 		MTWF_LOG(DBG_CAT_MLME, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("%s(%d): Not support for HIF_MT yet!\n",
 				 __func__, __LINE__));
-		return 0;
+		return RandomByte(pAd);
 	}
 
 	/*MAC statistic related*/

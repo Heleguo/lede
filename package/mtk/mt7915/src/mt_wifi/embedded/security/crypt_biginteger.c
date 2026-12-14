@@ -14,6 +14,7 @@
  ***************************************************************************/
 #include "security/crypt_biginteger.h"
 #include "rt_config.h"
+#include <linux/random.h>
 #include <linux/time.h>
 
 
@@ -296,26 +297,11 @@ VOID BigInteger_Print (
 
 static UCHAR randombyte(void)
 {
-	ULONG i;
-	UCHAR R = 0, Result;
-	static ULONG ShiftReg;
+	UCHAR r;
 
-	if (ShiftReg == 0)
-		NdisGetSystemUpTime((ULONG *)&ShiftReg);
+	get_random_bytes(&r, sizeof(r));
 
-	for (i = 0; i < 8; i++) {
-		if (ShiftReg & 0x00000001) {
-			ShiftReg = ((ShiftReg ^ LFSR_MASK) >> 1) | 0x80000000;
-			Result = 1;
-		} else {
-			ShiftReg = ShiftReg >> 1;
-			Result = 0;
-		}
-
-		R = (R << 1) | Result;
-	}
-
-	return R;
+	return r;
 }
 
 INT BigInteger_rand_range(IN BIG_INTEGER * range, INOUT BIG_INTEGER * r)

@@ -42,6 +42,33 @@ extern UCHAR IGMP_TVM_OUI[];
 #endif /* IGMP_TVM_SUPPORT */
 
 
+#if defined(DOT11_SAE_SUPPORT) && !defined(HOSTAPD_WPA3_SUPPORT)
+static BOOLEAN ap_pmk_is_nonzero(const UCHAR *pmk, UINT len)
+{
+	UINT i;
+	UCHAR acc = 0;
+
+	for (i = 0; i < len; i++)
+		acc |= pmk[i];
+
+	return acc != 0;
+}
+#endif
+
+static VOID ap_reset_rsn_state(MAC_TABLE_ENTRY *pEntry)
+{
+	pEntry->SecConfig.AKMMap = 0;
+	pEntry->SecConfig.PairwiseCipher = 0;
+	pEntry->SecConfig.GroupCipher = 0;
+	pEntry->SecConfig.key_deri_alg = 0;
+	pEntry->SecConfig.pmkid = NULL;
+	pEntry->SecConfig.pmk_cache = NULL;
+
+#ifdef DOT11W_PMF_SUPPORT
+	NdisZeroMemory(&pEntry->SecConfig.PmfCfg, sizeof(pEntry->SecConfig.PmfCfg));
+#endif /* DOT11W_PMF_SUPPORT */
+}
+
 struct _assoc_api_ops ap_assoc_api;
 
 
@@ -577,9 +604,12 @@ static USHORT APBuildAssociation
 		if (!CLIENT_STATUS_TEST_FLAG(pEntry, fCLIENT_STATUS_OSEN_CAPABLE))
 #endif
 		{
+			if (ie_list->RSNIE_Len > 0)
+				ap_reset_rsn_state(pEntry);
+
 #ifdef WSC_AP_SUPPORT
 
-			if (pEntry->bWscCapable == FALSE)
+			if ((pEntry->bWscCapable == FALSE) || (ie_list->RSNIE_Len > 0))
 #endif /* WSC_AP_SUPPORT */
 			{
 				/* check the validity of the received RSNIE */
@@ -594,21 +624,33 @@ static USHORT APBuildAssociation
 #ifndef HOSTAPD_WPA3_SUPPORT
 #ifdef DOT11_SAE_SUPPORT
 					INT cacheidx;
+					BOOLEAN pmkid_valid = FALSE;
 
 					if ((StatusCode == MLME_SUCCESS)
-						&& IS_AKM_WPA3PSK(pEntry->SecConfig.AKMMap)
-						&& (is_rsne_pmkid_cache_match(ie_list->RSN_IE,
+						&& IS_AKM_WPA3PSK(pEntry->SecConfig.AKMMap)) {
+						if (is_rsne_pmkid_cache_match(ie_list->RSN_IE,
 									   ie_list->RSNIE_Len,
 									   &pAd->ApCfg.PMKIDCache,
 									   pEntry->func_tb_idx,
 									   pEntry->Addr,
-									   &cacheidx))
-						&& (cacheidx == INVALID_PMKID_IDX))
-						StatusCode = MLME_INVALID_PMKID;
-					else if ((StatusCode == MLME_SUCCESS)
-						&& IS_AKM_WPA3PSK(pEntry->SecConfig.AKMMap)
-						&& !sae_get_pmk_cache(&pAd->SaeCfg, wdev->bssid, pEntry->Addr, NULL, NULL))
-						StatusCode = MLME_UNSPECIFY_FAIL;
+									   &cacheidx)) {
+							if (cacheidx == INVALID_PMKID_IDX)
+								StatusCode = MLME_INVALID_PMKID;
+							else
+								pmkid_valid = TRUE;
+						}
+
+						if ((StatusCode == MLME_SUCCESS) && !pmkid_valid) {
+							UCHAR sae_pmk[LEN_MAX_PMK];
+
+							NdisZeroMemory(sae_pmk, sizeof(sae_pmk));
+							if (!sae_get_pmk_cache(&pAd->SaeCfg, wdev->bssid,
+									       pEntry->Addr, NULL, sae_pmk) ||
+							    !ap_pmk_is_nonzero(pEntry->SecConfig.PMK, LEN_PMK) ||
+							    !NdisEqualMemory(pEntry->SecConfig.PMK, sae_pmk, LEN_PMK))
+								StatusCode = MLME_UNSPECIFY_FAIL;
+						}
+					}
 
 #endif /* DOT11_SAE_SUPPORT */
 #ifdef CONFIG_OWE_SUPPORT
@@ -637,6 +679,7 @@ static USHORT APBuildAssociation
 					/* send wireless event - for RSN IE sanity check fail */
 					RTMPSendWirelessEvent(pAd, IW_RSNIE_SANITY_FAIL_EVENT_FLAG, pEntry->Addr, 0, 0);
 					MTWF_LOG(DBG_CAT_AP, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("%s : invalid status code(%d) !!!\n", __func__, StatusCode));
+					ap_reset_rsn_state(pEntry);
 					return StatusCode;
 				}
 
@@ -1059,6 +1102,11 @@ static BOOLEAN PeerAssocReqCmmSanity
 
 			if (NdisEqualMemory(eid_ptr->Octet, WPS_OUI, 4)) {
 #ifdef WSC_AP_SUPPORT
+				if (pAd->ApCfg.MBSSID[pEntry->func_tb_idx].wdev.WscControl.WscConfMode == WSC_DISABLE) {
+					ie_lists->bWscCapable = FALSE;
+					break;
+				}
+
 #ifdef WSC_V2_SUPPORT
 
 				if ((pAd->ApCfg.MBSSID[pEntry->func_tb_idx].wdev.WscControl.WscV2Info.bWpsEnable) ||
@@ -2981,7 +3029,7 @@ assoc_post:
 				 * no matter WPS AP does receive EAPoL-Start from STA or not.
 				 * Marvell WPS test bed(v2.1.1.5) will send AssocReq with WPS IE and RSN/SSN IE.
 				 */
-				if (pEntry->bWscCapable || (ie_list->RSNIE_Len == 0)) {
+				if (pEntry->bWscCapable && (ie_list->RSNIE_Len == 0)) {
 					MTWF_LOG(DBG_CAT_AP, DBG_SUBCAT_ALL, DBG_LVL_TRACE,
 							 ("ASSOC - IF(ra%d) This is a WPS Client.\n\n",
 							  pEntry->func_tb_idx));
